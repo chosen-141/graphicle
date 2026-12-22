@@ -652,7 +652,10 @@ class Memory:
 
     def get_all(self, *, filters: Optional[Mapping[str, Any]] = None, top_k: int = 20,
                 show_expired: bool = False, **kwargs: Any) -> Dict[str, Any]:
-        """The scope's stored sessions in full, in document-id order (not by time)."""
+        """The scope's stored sessions in full, in document-id order (not by time).
+
+        If several connectors contain the same session id, return the first readable match in connector order.
+        """
         scope, conditions, limit = self._filters(filters, kwargs, "get_all")
         wanted = _top_k(limit if limit is not None else top_k)
 
@@ -660,7 +663,13 @@ class Memory:
             results: List[Dict[str, Any]] = []
             if project is None or wanted == 0:
                 return {"results": results}
-            for source_id in self._sessions(project):
+            # The service orders files by connector first. Apply the limit only after merging the
+            # connectors by document id. A vanished or filtered copy must not mask a later match.
+            previous = None
+            for source_id in sorted(self._sessions(project), key=lambda source: source.split(":", 2)[2]):
+                memory_id = source_id.split(":", 2)[2]
+                if memory_id == previous:
+                    continue
                 try:
                     document = project.read_document(source_id)
                 except GraphiclePermissionError:
@@ -672,7 +681,8 @@ class Memory:
                 if not self._is_session_document(document):
                     continue
                 if self._matches(document.get("metadata") or {}, scope, conditions):
-                    results.append(self._item(document, source_id.split(":", 2)[2], document["content"]))
+                    results.append(self._item(document, memory_id, document["content"]))
+                    previous = memory_id
                     if len(results) >= wanted:
                         break
             return {"results": results}
